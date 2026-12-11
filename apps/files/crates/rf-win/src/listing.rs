@@ -25,6 +25,9 @@ pub enum ListError {
     NotReady,
     #[error("Ağ yolu bulunamadı")]
     NetworkPath,
+    /// The file server did not answer the probe beside the listing (`netprobe`): offline or unreachable.
+    #[error("Sunucu çevrimdışı ya da ulaşılamıyor")]
+    Offline,
     #[error("Listeleme hatası (kod {0})")]
     Os(u32),
     #[error("İptal edildi")]
@@ -81,10 +84,15 @@ pub fn list_dir(
 
     let mut total = 0usize;
     let mut batch = Vec::with_capacity(batch_size.min(4096));
-    // on network folders that would be a round trip per folder: skipped there
-    let localize = !crate::localized::is_network(dir);
+    // on network folders that would be a round trip per folder: skipped there (and on Google Drive, where
+    // reading a folder's desktop.ini could download it)
+    let stream = crate::gdrive::is_stream_path(dir);
+    let localize = !stream && !crate::localized::is_network(dir);
     let result = loop {
         if let Some(mut e) = to_entry(&data) {
+            if stream {
+                crate::gdrive::mark_streamed(&mut e);
+            }
             // Explorer's localized folder names (only read-only / system folders can have one)
             if localize && e.is_dir() && e.attrs & (attrs::READONLY | attrs::SYSTEM) != 0 {
                 e.label = crate::localized::folder_label(&dir.join(&*e.name), Some(e.attrs));
@@ -145,7 +153,11 @@ pub fn stat_entry(dir: &Path, name: &str) -> Result<Option<Entry>, ListError> {
         let _ = FindClose(handle);
     }
     let Some(mut e) = to_entry(&data) else { return Ok(None) };
-    if e.is_dir() && e.attrs & (attrs::READONLY | attrs::SYSTEM) != 0 && !crate::localized::is_network(dir) {
+    let stream = crate::gdrive::is_stream_path(dir);
+    if stream {
+        crate::gdrive::mark_streamed(&mut e);
+    }
+    if !stream && e.is_dir() && e.attrs & (attrs::READONLY | attrs::SYSTEM) != 0 && !crate::localized::is_network(dir) {
         e.label = crate::localized::folder_label(&dir.join(&*e.name), Some(e.attrs));
     }
     Ok(Some(e))

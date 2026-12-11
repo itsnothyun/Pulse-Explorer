@@ -1,8 +1,12 @@
-import JSZip from 'jszip';
-import mammoth from 'mammoth';
-import { marked } from 'marked';
-import Papa from 'papaparse';
-import * as XLSX from 'xlsx';
+import type * as XLSXTypes from 'xlsx';
+
+// The parsers load when a file needs them, not with the app: the window that shows one PDF never
+// downloads and compiles SheetJS, Mammoth, JSZip, marked and PapaParse (about 1.3 MB of script).
+const loadJSZip = () => import('jszip').then((m) => m.default);
+const loadMammoth = () => import('mammoth').then((m) => m.default);
+const loadMarked = () => import('marked').then((m) => m.marked);
+const loadPapa = () => import('papaparse').then((m) => m.default);
+const loadXlsx = () => import('xlsx');
 import { OMNIVIEW_CONFIG } from '@omniview/config';
 import type {
   ArchiveEntryItem,
@@ -267,11 +271,11 @@ export class WordViewerAdapter implements ViewerAdapter<WordViewerPayload> {
 
     if (ext === 'docx') {
       try {
-        const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+        const result = await (await loadMammoth()).convertToHtml({ arrayBuffer: buffer });
         fullHtml = sanitizeHtmlContent(result.value);
       } catch {
         // Fallback: parse word/document.xml via JSZip
-        const zip = await JSZip.loadAsync(buffer);
+        const zip = await (await loadJSZip()).loadAsync(buffer);
         const docXml = await zip.file('word/document.xml')?.async('string');
         if (!docXml) {
           throw new Error('Corrupt or unreadable DOCX archive: missing word/document.xml');
@@ -285,7 +289,7 @@ export class WordViewerAdapter implements ViewerAdapter<WordViewerPayload> {
       fidelityWarning =
         'Semantic HTML & simulated print pagination active. Exact Microsoft Word pagination requires the isolated LibreOffice conversion worker.';
     } else if (ext === 'odt') {
-      const zip = await JSZip.loadAsync(buffer);
+      const zip = await (await loadJSZip()).loadAsync(buffer);
       const contentXml = await zip.file('content.xml')?.async('string');
       if (!contentXml) {
         throw new Error('Invalid ODT document: missing content.xml');
@@ -300,7 +304,7 @@ export class WordViewerAdapter implements ViewerAdapter<WordViewerPayload> {
       fullHtml = sanitizeHtmlContent(paragraphs.filter(Boolean).join('\n'));
     } else if (ext === 'md' || ext === 'markdown') {
       const text = new TextDecoder('utf-8').decode(buffer);
-      const rendered = await marked.parse(text);
+      const rendered = await (await loadMarked()).parse(text);
       fullHtml = sanitizeHtmlContent(rendered);
     } else if (ext === 'html' || ext === 'htm') {
       const text = new TextDecoder('utf-8').decode(buffer);
@@ -444,7 +448,7 @@ export class PresentationViewerAdapter implements ViewerAdapter<PresentationView
       );
     }
 
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await (await loadJSZip()).loadAsync(buffer);
     const slides: PresentationSlide[] = [];
 
     // Locate ppt/slides/slide1.xml, slide2.xml, ...
@@ -650,7 +654,7 @@ export class SpreadsheetViewerAdapter implements ViewerAdapter<SpreadsheetViewer
       const uint8 = new Uint8Array(buffer);
       encodingDetected = detectTextEncoding(uint8);
       const text = new TextDecoder('utf-8').decode(uint8);
-      const parsed = Papa.parse<string[]>(text, {
+      const parsed = (await loadPapa()).parse<string[]>(text, {
         delimiter: ext === 'tsv' ? '\t' : '',
         skipEmptyLines: false,
       });
@@ -682,6 +686,7 @@ export class SpreadsheetViewerAdapter implements ViewerAdapter<SpreadsheetViewer
       });
     } else {
       // Parse with SheetJS in safe non-executing mode (bookVBA: false, cellFormula: true, cellNF: true)
+      const XLSX = await loadXlsx();
       const workbook = XLSX.read(buffer, {
         type: 'array',
         cellFormula: true,
@@ -706,7 +711,7 @@ export class SpreadsheetViewerAdapter implements ViewerAdapter<SpreadsheetViewer
           const rowCells: SpreadsheetCellData[] = [];
           for (let c = 0; c < totalCols; c++) {
             const cellAddress = XLSX.utils.encode_cell({ r: range.s.r + r, c: range.s.c + c });
-            const cell = ws[cellAddress] as XLSX.CellObject | undefined;
+            const cell = ws[cellAddress] as XLSXTypes.CellObject | undefined;
             if (!cell) {
               rowCells.push({ value: null, formatted: '', type: 'empty' });
             } else {
@@ -947,7 +952,7 @@ export class EbookViewerAdapter implements ViewerAdapter<EbookViewerPayload> {
       });
     } else {
       // Standard EPUB container (META-INF/container.xml -> OPF package -> spine items)
-      const zip = await JSZip.loadAsync(buffer);
+      const zip = await (await loadJSZip()).loadAsync(buffer);
       const containerXml = await zip.file('META-INF/container.xml')?.async('string');
       const opfPath =
         containerXml?.match(/full-path="([^"]+)"/i)?.[1] ||
@@ -1304,7 +1309,7 @@ export class ArchiveViewerAdapter implements ViewerAdapter<ArchiveViewerPayload>
       );
     }
 
-    const zip = await JSZip.loadAsync(buffer);
+    const zip = await (await loadJSZip()).loadAsync(buffer);
     const entries: ArchiveEntryItem[] = [];
     const securityWarnings: string[] = [];
     let totalCompressedBytes = 0;

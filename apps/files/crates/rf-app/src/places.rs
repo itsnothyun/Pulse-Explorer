@@ -96,8 +96,21 @@ fn load_cloud_and_wsl() -> Vec<Pinned> {
             }
         }
     }
-    for letter in ['G', 'H'] {
-        add("Google Drive".into(), PathBuf::from(format!("{letter}:\\My Drive")), L::Cloud);
+    // Google Drive for desktop: its virtual drives found by their volume label (any letter, one per account),
+    // a mount folder if one was chosen, and the mirrored "My Drive" folder (rf_win::gdrive)
+    // (Drive installed but not running: still listed, at the drive it mounts, marked as not running)
+    let mut stopped = Vec::new();
+    for place in rf_win::gdrive::places() {
+        if place.live {
+            add(place.title, place.path, L::Cloud);
+        } else {
+            stopped.push(Pinned { title: format!("{} ({})", place.title, crate::t!("çalışmıyor")), path: place.path, icon: L::CloudOff });
+        }
+    }
+    for p in stopped {
+        if !out.iter().any(|o| o.path == p.path) {
+            out.push(p);
+        }
     }
     // WSL distributions registered for this user
     if let Ok(lxss) = windows_registry::CURRENT_USER.open(r"Software\Microsoft\Windows\CurrentVersion\Lxss") {

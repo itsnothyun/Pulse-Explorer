@@ -22,6 +22,8 @@ export function QuickViewWindow() {
   /** Video and audio go to Pulse's player, streamed from disk (never read into memory first). */
   const [media, setMedia] = useState<QuickViewPayload[]>([]);
   const paths = useRef(new Map<string, string>());
+  /** Bumped by every batch, so a batch still reading files stops once a newer one arrives. */
+  const batchGen = useRef(0);
 
   /**
    * This window stays alive behind the file manager, so nothing it reads may pile up: the files of earlier batches (their
@@ -51,6 +53,7 @@ export function QuickViewWindow() {
     const onFiles = async (all: QuickViewPayload[]) => {
       // a batch that starts with a video or a song plays (its media files make the playlist); the rest is viewed
       if (all.length > 0 && isMediaPayload(all[0])) {
+        batchGen.current++;
         release();
         setQueue([]);
         setMedia(all.filter(isMediaPayload));
@@ -58,31 +61,35 @@ export function QuickViewWindow() {
         return;
       }
       setMedia([]);
-      const files = all;
+      const gen = ++batchGen.current;
       const state = useWorkspaceStore.getState();
+      const known = all.map((f) => state.files.find((x) => x.originalName === f.filename && x.sizeBytes === f.sizeBytes));
+      // every file starts reading from disk at once; the first is shown as soon as it is in, the rest join the
+      // queue as they arrive (imports stay one at a time: the store's import is not safe to run concurrently)
+      const reads = all.map((f, i) => (known[i] ? null : readSystemFile(f.path).catch((e: unknown) => e)));
       const ids: string[] = [];
-      for (const f of files) {
-        const known = state.files.find((x) => x.originalName === f.filename && x.sizeBytes === f.sizeBytes);
-        if (known) {
-          ids.push(known.id);
-          paths.current.set(known.id, f.path);
-          continue;
-        }
-        try {
-          const bytes = await readSystemFile(f.path);
-          const [created] = await importFiles([{ name: f.filename, bytes }], 'desktop-open-with', false);
-          if (created) {
-            ids.push(created.id);
-            paths.current.set(created.id, f.path);
+      for (let i = 0; i < all.length; i++) {
+        const f = all[i];
+        const have = known[i];
+        if (have) {
+          ids.push(have.id);
+          paths.current.set(have.id, f.path);
+        } else {
+          const bytes = await reads[i];
+          if (gen !== batchGen.current) return; // a newer batch took over
+          if (!(bytes instanceof ArrayBuffer)) {
+            console.warn('[Pulse] Quick View could not read', f.path, bytes);
+            continue;
           }
-        } catch (e) {
-          console.warn('[Pulse] Quick View could not read', f.path, e);
+          const [created] = await importFiles([{ name: f.filename, bytes }], 'desktop-open-with', false);
+          if (gen !== batchGen.current) return;
+          if (!created) continue;
+          ids.push(created.id);
+          paths.current.set(created.id, f.path);
         }
-      }
-      if (ids.length > 0) {
         release(ids);
-        setQueue(ids);
-        setBatch((b) => b + 1);
+        setQueue([...ids]);
+        if (ids.length === 1) setBatch((b) => b + 1);
       }
     };
     void subscribeToQuickViewFiles((files) => void onFiles(files)).then((fn) => {
@@ -101,6 +108,7 @@ export function QuickViewWindow() {
     let cancelled = false;
     void import('@tauri-apps/api/event').then(({ listen }) =>
       listen('pulse://quickview-closed', () => {
+        batchGen.current++; // a batch still reading stops
         setQueue([]);
         setMedia([]);
         window.setTimeout(() => release(), 0);

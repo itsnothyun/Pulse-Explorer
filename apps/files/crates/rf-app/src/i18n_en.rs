@@ -347,6 +347,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Listeleme hatası", "Listing error"),
     ("kod", "code"),
     ("Ağ yolu bulunamadı", "Network path not found"),
+    ("Sunucu çevrimdışı ya da ulaşılamıyor", "The server is offline or can't be reached"),
+    ("çalışmıyor", "not running"),
     ("Durum Merkezi", "Status Center"),
     ("Devam eden dosya işlemleri yok", "No ongoing file operations"),
     ("Tamamlananları temizle", "Clear completed"),
