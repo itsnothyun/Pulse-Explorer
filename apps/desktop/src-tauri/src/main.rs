@@ -62,15 +62,22 @@ fn consume_startup_open_with_files(
 }
 
 /// Returns raw bytes (an ArrayBuffer on the JS side) instead of a JSON number array.
+///
+/// Async, with the read on the blocking pool: a plain (sync) command runs on the main thread, so reading a big file
+/// there held up the event loop of every Pulse window (no repaint, no input) until the last byte was in.
 #[tauri::command]
-fn read_local_file_bytes(path: String) -> Result<Response, String> {
-    let candidate = PathBuf::from(&path);
-    if !candidate.exists() || !candidate.is_file() {
-        return Err(format!("Requested file does not exist: {}", path));
-    }
-    std::fs::read(&candidate)
-        .map(Response::new)
-        .map_err(|err| format!("Failed to read file {}: {}", path, err))
+async fn read_local_file_bytes(path: String) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let candidate = PathBuf::from(&path);
+        if !candidate.is_file() {
+            return Err(format!("Requested file does not exist: {}", path));
+        }
+        std::fs::read(&candidate)
+            .map(Response::new)
+            .map_err(|err| format!("Failed to read file {}: {}", path, err))
+    })
+    .await
+    .map_err(|err| format!("File read failed: {err}"))?
 }
 
 /// A name for a new file next to another: one plain file name, nothing that could reach another folder.
@@ -148,8 +155,10 @@ fn write_next_to(source: &std::path::Path, name: &str, bytes: &[u8]) -> Result<P
 /// Saves bytes from the web side (a frame or a clip from the player) next to the file they came from. The bytes are
 /// the raw IPC body (no JSON number array); the source path and the name come as percent-encoded headers
 /// `x-source` and `x-name`. Returns the path written.
+///
+/// Async, with the write (and its flush to disk) on the blocking pool, off the main thread like the read above.
 #[tauri::command]
-fn save_next_to(request: tauri::ipc::Request<'_>) -> Result<String, String> {
+async fn save_next_to(request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let header = |key: &str| -> Result<String, String> {
         let raw = request.headers().get(key).ok_or(format!("Missing {key}"))?;
         percent_decode(raw.to_str().map_err(|_| format!("Bad {key}"))?)
@@ -159,7 +168,10 @@ fn save_next_to(request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected raw bytes".into());
     };
-    write_next_to(std::path::Path::new(&source), &name, bytes).map(|p| p.to_string_lossy().to_string())
+    let bytes = bytes.clone();
+    tauri::async_runtime::spawn_blocking(move || write_next_to(std::path::Path::new(&source), &name, &bytes).map(|p| p.to_string_lossy().to_string()))
+        .await
+        .map_err(|err| format!("Save failed: {err}"))?
 }
 
 #[cfg(test)]

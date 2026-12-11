@@ -111,6 +111,8 @@ pub mod sound;
 pub mod toast_post;
 pub mod toasts;
 pub mod tree_watch;
+pub mod netprobe;
+pub mod gdrive;
 pub mod wide;
 pub mod workfit;
 

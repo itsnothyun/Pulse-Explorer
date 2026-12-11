@@ -1683,7 +1683,9 @@ impl FolderView {
                                 None => format!("{e:#}"),
                             }),
                     },
-                    None => rf_win::list_dir(&path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                    // (a folder on a file server: the server is probed beside the listing, so an offline one
+                    // says so in about a second instead of after the SMB timeout; rf_win::netprobe)
+                    None => rf_win::netprobe::list_dir_fail_fast(&path, 512, cancel.clone(), &mut |b| {
                         all.extend(b.iter().cloned());
                         let _ = tx2.unbounded_send(Msg::Batch(b));
                     })

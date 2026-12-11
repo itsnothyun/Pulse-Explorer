@@ -74,8 +74,10 @@ export function QuickView({ queue, onClose, onOpenInWorkspace, onDownload, stand
   const buffer = useWorkspaceStore((s) => (fileId ? s.fileBuffers[fileId] : undefined));
   const document = useWorkspaceStore((s) => (fileId ? s.loadedDocuments[fileId] : undefined));
 
-  // Reset to the first file whenever a new batch arrives.
-  useEffect(() => setIndex(0), [queue]);
+  // Reset to the first file whenever a new batch arrives (keyed on its first file: the desktop window grows the queue
+  // while the rest of a batch is still being read, and that must not jump back to the first file).
+  const first = queue[0];
+  useEffect(() => setIndex(0), [first]);
 
   // Open the current file in a hidden tab (id `qv-<file>`); close it when moving on.
   // A load that finishes after we've moved to another file is closed right away.
