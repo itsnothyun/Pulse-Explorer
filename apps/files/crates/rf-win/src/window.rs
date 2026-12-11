@@ -80,6 +80,20 @@ pub fn other_window_at_cursor(own: isize) -> bool {
     !root.0.is_null() && root != own_root && root.0 as isize != own
 }
 
+/// Where the pointer is now, in the window's client coordinates (physical pixels; it may lie outside the client area).
+///
+/// Sends the window nothing: safe to call while the app is in the middle of an update (`WindowFromPoint`, by contrast, sends
+/// `WM_NCHITTEST` to the window under the point, and a GPUI window answering it then finds its app already borrowed).
+pub fn cursor_in_client(hwnd: isize) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT::default();
+    // SAFETY: plain reads of the pointer's place
+    let ok = unsafe { GetCursorPos(&mut pt).is_ok() && ScreenToClient(HWND(hwnd as *mut _), &mut pt).as_bool() };
+    ok.then_some((pt.x, pt.y))
+}
+
 pub fn is_minimized(hwnd: isize) -> bool {
     unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(hwnd as *mut _)).as_bool() }
 }

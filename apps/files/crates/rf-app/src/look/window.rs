@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as L;
-use gpui_kit::component::{Icon, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Icon, h_flex, v_flex};
+use crate::caption::TitleBar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -483,7 +484,8 @@ impl LookWindow {
                 v.more_open = !v.more_open;
                 cx.notify();
             })));
-        TitleBar::new()
+        TitleBar::new(*p)
+            .on_dark(overlay)
             .h(theme::TITLEBAR_H)
             .bg(if overlay { hsla(0., 0., 0., 0.55) } else { p.titlebar_bg })
             .border_color(gpui_kit::transparent_black())
