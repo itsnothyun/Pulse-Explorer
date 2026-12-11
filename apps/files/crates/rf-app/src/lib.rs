@@ -10,6 +10,7 @@ mod donate;
 mod ferry;
 mod archive_view;
 mod bulk_rename;
+mod caption;
 mod command_palette;
 mod conflict_dialog;
 mod ctx_menu;

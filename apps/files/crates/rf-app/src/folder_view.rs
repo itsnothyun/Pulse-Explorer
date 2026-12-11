@@ -489,6 +489,18 @@ pub struct FolderView {
     load_serial: u64,
     /// Entries of an in-flight background refresh (swapped in atomically when complete).
     soft_pending: Option<Vec<Entry>>,
+    /// Going to another folder: what its listing has sent so far, kept back for up to [`HOLD`] so that the folder appears at once,
+    /// complete and in its order, instead of an empty pane and then rows arriving and moving into place. None: not holding.
+    held: Option<Vec<Msg>>,
+    /// The hold ran out (the folder is slow): what came is shown, and the rest streams in as before.
+    hold_over: bool,
+    /// The rows on screen are the previous folder's, kept while the next one is listed (see `held`). Each of them carries its own
+    /// folder in `parents`, so a click or a key on one acts on that real file, never on a name in the new folder.
+    stale_rows: bool,
+    /// The folder the entries were listed from, when they all come from one plain folder (`parents` is then empty).
+    listed_dir: Option<Arc<std::path::Path>>,
+    /// The next load may keep the rows on screen until it has its own (set by `load` when the view keeps its layout).
+    keep_rows: bool,
     /// When Space opened Quick Look (a long press closes it again on release).
     space_hold: Option<Instant>,
     /// When the current soft reload (watcher) started (for the live trace).
@@ -676,6 +688,11 @@ impl FolderView {
             first_click: None,
             load_serial: 0,
             soft_pending: None,
+            held: None,
+            hold_over: false,
+            stale_rows: false,
+            listed_dir: None,
+            keep_rows: false,
             space_hold: None,
             soft_started: Instant::now(),
             _watch: None,
@@ -1180,7 +1197,11 @@ impl FolderView {
     fn load(&mut self, cx: &mut Context<Self>) {
         // (another listing: a click made before it is not the first click of a double click in it)
         self.load_serial += 1;
+        let look = (self.view_mode, self.group, self.grid_style);
         self.apply_folder_layout(cx);
+        // the old rows may stand in for the new ones only in the same layout: a list turning into a grid of the old folder's items
+        // for a moment would be a flicker of its own
+        self.keep_rows = look == (self.view_mode, self.group, self.grid_style);
         self.images.update(cx, |c, _| c.cancel_pending());
         self.git = None;
         self.git_commits = None;
@@ -1305,25 +1326,63 @@ impl FolderView {
             self.soft_started = Instant::now();
         } else {
             self.soft_pending = None;
-            self.entries.clear();
-            self.entries_gen += 1;
-            self.parents.clear();
-            self.shell_items.clear();
-            self.shell_title = None;
-            self.search_stage = None;
-            self.visible.clear();
-            self.selected.clear();
-            self.cursor = None;
-            self.anchor = None;
-            self.error = None;
-            self.load_ms = None;
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            // Another folder. Its rows replace the ones on screen in one step when it has been listed (most folders take a few
+            // milliseconds), not an empty pane first and then rows arriving in batches, each batch sorted into the ones before it
+            // (a list sorted by type, date or size moved under the pointer while it filled). See `held`.
+            let plain = matches!(self.location(), Location::Path(_));
+            let old_dir = self.listed_dir.take();
+            let keep = std::mem::take(&mut self.keep_rows)
+                && plain
+                // (the columns layout draws the folders above this one too: it is walked, not swapped)
+                && self.view_mode != ViewMode::Columns
+                && self.error.is_none()
+                && !self.entries.is_empty()
+                && self.shell_items.is_empty()
+                && (self.parents.len() == self.entries.len() || old_dir.is_some());
+            if keep {
+                // (the rows stay, each tied to its own folder: acting on one acts on that file)
+                if self.parents.len() != self.entries.len()
+                    && let Some(dir) = old_dir
+                {
+                    self.parents = vec![dir; self.entries.len()];
+                }
+                self.stale_rows = true;
+                self.selected.clear();
+                self.cursor = None;
+                self.anchor = None;
+                self.shell_title = None;
+                self.search_stage = None;
+                self.load_ms = None;
+            } else {
+                self.stale_rows = false;
+                self.clear_listing();
+            }
+            self.held = plain.then(Vec::new);
+            self.hold_over = false;
+            if plain {
+                self.listed_dir = self.location().path().map(Arc::from);
+                let generation = self.generation;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(HOLD).await;
+                    let _ = this.update(cx, |v, cx| {
+                        if v.generation == generation && v.held.is_some() {
+                            v.hold_over = true;
+                            v.apply(generation, Vec::new(), cx);
+                        }
+                    });
+                })
+                .detach();
+            }
             // slow sources (offline share, FTP, big network folder): show a placeholder after a
             // moment instead of a blank pane; fast folders never see it
             self._slow_task = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(SLOW_LOAD).await;
                 let _ = this.update(cx, |v, cx| {
                     if v.loading {
+                        // (a folder this slow shows its placeholder, not the previous folder's rows)
+                        if std::mem::take(&mut v.stale_rows) {
+                            v.clear_listing();
+                        }
                         cx.notify();
                     }
                 });
@@ -1724,6 +1783,25 @@ impl FolderView {
             self.apply_soft(msgs, cx);
             return;
         }
+        let msgs = match self.held.take() {
+            Some(mut held) => {
+                held.extend(msgs);
+                if !self.hold_over && !held.iter().any(|m| matches!(m, Msg::Done(_))) {
+                    self.held = Some(held);
+                    return;
+                }
+                held
+            }
+            None => msgs,
+        };
+        // (the hold ran out before anything was listed: the old rows stay until something comes, or until the slow-load
+        // placeholder takes over, rather than an empty pane in between)
+        if self.stale_rows && msgs.is_empty() {
+            return;
+        }
+        if std::mem::take(&mut self.stale_rows) {
+            self.clear_listing();
+        }
         let mut done = false;
         let mut view = None;
         for m in msgs {
@@ -1829,6 +1907,24 @@ impl FolderView {
             self.select_only(0);
         }
         let _ = cx;
+    }
+
+    /// Empties the listing (another folder is being listed into it).
+    fn clear_listing(&mut self) {
+        self.entries.clear();
+        self.entries_gen += 1;
+        self.parents.clear();
+        self.shell_items.clear();
+        self.shell_title = None;
+        self.search_stage = None;
+        self.visible.clear();
+        self.rows.clear();
+        self.selected.clear();
+        self.cursor = None;
+        self.anchor = None;
+        self.error = None;
+        self.load_ms = None;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     fn apply_soft(&mut self, msgs: Vec<Msg>, cx: &mut Context<Self>) {
@@ -4804,6 +4900,9 @@ const ROW_SIZES: [f32; 5] = [26., 30., 36., 44., 52.];
 const DEFAULT_ROW_SIZE: u8 = 1;
 
 const SLOW_LOAD: std::time::Duration = std::time::Duration::from_millis(400);
+/// How long the previous folder's rows stay while the next folder is listed (see `FolderView::held`): long enough for an
+/// ordinary folder, short enough that a slow one still answers at once (it shows what has come and fills in as before).
+const HOLD: std::time::Duration = std::time::Duration::from_millis(150);
 
 fn empty_state(p: &Palette, icon: L, title: String, sub: &'static str) -> impl IntoElement {
     v_flex()
