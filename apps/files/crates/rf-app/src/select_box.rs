@@ -284,7 +284,7 @@ impl SelectView {
         let m = liquid::metrics(is_liquid);
         let glide = Glide::at(liquid::highlight_top(hl as f32 * m.row_h, &m));
         // the glass of the popup: attached to its window, which is marked as a liquid one so its controls look the part
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let glass = liquid.map(|dark| PopupGlass::start_menu(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self {
             key,
@@ -427,12 +427,15 @@ impl Render for SelectView {
             });
         }
         // the panel: over glass a wash (or the plain fill until the glass runs); the Acrylic list has no fill of its own
-        let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
+        let fill = self.glass.as_ref().map(|g| glass_watch::menu_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
+        let edge = self.glass.is_some().then(|| glass_watch::menu_edge_overlay(p.dark));
         v_flex()
+            .relative()
             .size_full()
             .px(px(m.pad_x))
             .py(px(m.pad_y))
             .when_some(fill, |d, f| d.bg(f))
+            .children(edge)
             .text_color(p.text)
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))

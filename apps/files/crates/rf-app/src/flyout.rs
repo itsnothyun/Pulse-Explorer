@@ -138,7 +138,7 @@ impl FlyoutView {
         })];
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let glass = liquid.map(|dark| PopupGlass::start_menu(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
         Self { key, width, body, focus, glass, _watch: watch, _subs: subs }
     }
@@ -151,10 +151,14 @@ impl Render for FlyoutView {
         let vh = window.viewport_size().height;
         let width = self.width;
         // over glass a wash, or the plain fill until the glass runs (never a see-through panel with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p));
+        let fill = self.glass.as_ref().map(|g| glass_watch::menu_fill(p.dark, g.fallback())).or_else(|| crate::theme::popup_fill(&p));
+        // the hairline that lifts the glass off the page (as the menus')
+        let edge = self.glass.is_some().then(|| glass_watch::menu_edge_overlay(p.dark));
         v_flex()
+            .relative()
             .size_full()
             .when_some(fill, |d, f| d.bg(f))
+            .children(edge)
             .track_focus(&self.focus)
             .text_color(p.text)
             .on_key_down(|ev: &KeyDownEvent, _, cx| {
