@@ -132,6 +132,18 @@ const W: f32 = 300.;
 const QUICK_H: f32 = 45.;
 const EDGE: f32 = 8.;
 const HOVER_DELAY: Duration = Duration::from_millis(220);
+/// How long a menu takes to come in, and a submenu (ease-out: it is there at once and settles).
+const OPEN_MS: u64 = 160;
+const SUB_OPEN_MS: u64 = 130;
+/// How far it travels as it does (px).
+const TRAVEL: f32 = 5.;
+/// The rows follow the panel in, one after another: this far apart (ms), the first [`STAGGER_ROWS`] of them, each a fade of
+/// [`ROW_FADE_MS`]. All of it is over by 200 ms, and a row can be clicked from the first frame.
+const STAGGER_MS: f32 = 10.;
+const STAGGER_ROWS: usize = 8;
+const ROW_FADE_MS: f32 = 120.;
+/// How much of its colour a row that cannot be chosen keeps (label, icon and shortcut together).
+const DISABLED_OPACITY: f32 = 0.42;
 
 pub struct MenuView {
     quick: Vec<Quick>,
@@ -382,7 +394,7 @@ fn run_in_main(run: Run, window: &mut Window, cx: &mut App) {
 /// Opens / rebuilds / closes level windows to match the menu state. False if the root popup
 /// could not be created.
 fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
-    let (wanted, have, dark, liquid, display) = {
+    let (wanted, have, dark, liquid, display, anchor) = {
         let m = view.read(cx);
         let Some(pp) = &m.popup else { return false };
         let display = pp.display;
@@ -393,7 +405,8 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
             .map(|(lv, r)| LevelKey { root_gen: m.root_gen, path: m.open[..lv].to_vec(), bounds: *r })
             .collect();
         let have: Vec<(AnyWindowHandle, LevelKey)> = pp.wins.borrow().clone();
-        (wanted, have, matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark), m.liquid, display)
+        let anchor = pp.anchor;
+        (wanted, have, matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark), m.liquid, display, anchor)
     };
     let dark = match crate::settings::theme_override() {
         crate::settings::ThemePref::Light => false,
@@ -405,7 +418,8 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     // open the new ones first (so focus moves to a menu window, never to nothing), then drop
     // the stale ones
     for (lv, key) in wanted.iter().enumerate().skip(keep) {
-        match open_level(view.clone(), lv, key.bounds, lv == 0, dark, liquid, display, cx) {
+        let from = enter_from(lv, &wanted, anchor);
+        match open_level(view.clone(), lv, key.bounds, from, lv == 0, dark, liquid, display, cx) {
             Some(h) => wins.push((h, key.clone())),
             None if lv == 0 => return false,
             None => break,
@@ -425,11 +439,22 @@ fn sync_popups(view: &Entity<MenuView>, cx: &mut App) -> bool {
     true
 }
 
+/// Where level `lv` comes in from, as the offset (px) its content starts at: the side of what opened it. The top level drops down from a
+/// trigger above it, or rises when it had to open above the pointer; a submenu slides out of its parent, to the right or to the left.
+fn enter_from(lv: usize, levels: &[LevelKey], anchor: Point<Pixels>) -> (f32, f32) {
+    let Some(me) = levels.get(lv) else { return (0., 0.) };
+    match lv.checked_sub(1).and_then(|p| levels.get(p)) {
+        None => (0., if me.bounds.origin.y + px(1.) < anchor.y { TRAVEL } else { -TRAVEL }),
+        Some(parent) => (if me.bounds.origin.x < parent.bounds.origin.x { TRAVEL } else { -TRAVEL }, 0.),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn open_level(
     view: Entity<MenuView>,
     level: usize,
     bounds: Bounds<Pixels>,
+    from: (f32, f32),
     focus: bool,
     dark: bool,
     liquid: bool,
@@ -458,7 +483,7 @@ fn open_level(
                 crate::glass::keep_out_of_capture(h.hwnd.get());
             }
         }
-        cx.new(|cx| LevelView { want: bounds.size, ..LevelView::new(view, level, liquid.then_some(dark), w, cx) })
+        cx.new(|cx| LevelView { want: bounds.size, from, ..LevelView::new(view, level, liquid.then_some(dark), w, cx) })
     });
     match r {
         Ok(h) => Some(h.into()),
@@ -478,6 +503,8 @@ struct LevelView {
     glass: Option<PopupGlass>,
     /// The size the level was opened at (see `theme::hold_popup_size`).
     want: Size<Pixels>,
+    /// Where its content comes in from (px, `enter_from`).
+    from: (f32, f32),
     _watch: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -507,9 +534,9 @@ impl LevelView {
         if level == 0 {
             window.focus(&focus, cx);
         }
-        let glass = liquid.map(|dark| PopupGlass::start(crate::look::window::hwnd_of(window), dark));
+        let glass = liquid.map(|dark| PopupGlass::start_menu(crate::look::window::hwnd_of(window), dark));
         let watch = glass.is_some().then(|| glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
-        Self { menu, level, focus, glass, want: window.viewport_size(), _watch: watch, _subs: subs }
+        Self { menu, level, focus, glass, want: window.viewport_size(), from: (0., 0.), _watch: watch, _subs: subs }
     }
 }
 
@@ -528,22 +555,27 @@ impl Render for LevelView {
             window.request_animation_frame();
         }
         // over glass a wash, or the plain fill until the glass runs (never a see-through panel with nothing behind it)
-        let fill = self.glass.as_ref().map(|g| glass_watch::panel_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
-        // the rows settle in: a short fade with a few pixels of drop (a submenu slides in from its side), once per window
+        let fill = self.glass.as_ref().map(|g| glass_watch::menu_fill(p.dark, g.fallback())).or_else(|| theme::popup_fill(&p));
+        // the level settles in from where it came from: a short fade with a few pixels of travel away from the trigger (down from a
+        // button above, up when it opened above the pointer, sideways out of the parent row for a submenu), once per window. With
+        // animations off (Windows' "Animation effects") it is simply there.
+        let (dx, dy) = self.from;
         let panel = panel.map(|el| {
             let el = div().relative().size_full().child(el);
             if !crate::settings::animations() {
                 return el.into_any_element();
             }
-            let dx = if level == 0 { 0. } else { -6. };
-            let dy = if level == 0 { -6. } else { 0. };
-            el.with_animation("menu-level-in", Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()), move |el, t| {
+            let ms = if level == 0 { OPEN_MS } else { SUB_OPEN_MS };
+            el.with_animation("menu-level-in", Animation::new(Duration::from_millis(ms)).with_easing(ease_out_quint()), move |el, t| {
                 let k = 1. - t;
                 el.opacity(t).left(px(dx * k)).top(px(dy * k))
             })
             .into_any_element()
         });
+        // a hairline just inside the edge lifts the glass off the page (the system draws the shadow and cuts the corners)
+        let edge = self.glass.is_some().then(|| glass_watch::menu_edge_overlay(p.dark));
         div()
+            .relative()
             .size_full()
             .when_some(fill, |d, f| d.bg(f))
             .track_focus(&self.focus)
@@ -552,6 +584,7 @@ impl Render for LevelView {
                 this.menu.update(cx, |m, cx| m.on_key(ev, window, cx));
             }))
             .children(panel)
+            .children(edge)
     }
 }
 
@@ -917,8 +950,9 @@ fn row_content(label: SharedString, icon: MenuIcon, hint: Option<SharedString>, 
         .gap_3()
         .items_center()
         .text_sm()
-        .text_color(if enabled { p.text } else { p.text_tertiary })
-        .children(liquid::tick_cell(tick, if enabled { p.text } else { p.text_tertiary }))
+        .text_color(p.text)
+        .when(!enabled, |d| d.opacity(DISABLED_OPACITY))
+        .children(liquid::tick_cell(tick, p.text))
         .child(div().w(px(16.)).flex_shrink_0().flex().items_center().justify_center().child(icon_el))
         .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
         .children(hint.map(|h| div().flex_shrink_0().text_xs().text_color(p.text_secondary).child(h)))
@@ -998,18 +1032,17 @@ impl MenuView {
                 list = list.child(row);
                 continue;
             }
-            // the rows follow the panel in one after another (14 ms apart, the first ten), each a short fade with a few
-            // pixels of drop, so the menu unfolds from where it opened instead of appearing at once
-            let delay = ix.min(10) as f32 * 14.;
-            let run = 160. + delay;
+            // the rows follow the panel in one after another, a fade each (the panel itself carries the movement: rows that also moved
+            // read as the menu wobbling)
+            let delay = ix.min(STAGGER_ROWS) as f32 * STAGGER_MS;
+            let run = ROW_FADE_MS + delay;
             list = list.child(
                 div().relative().child(row).with_animation(
                     ("menu-row-in", lv * 1000 + ix),
                     Animation::new(Duration::from_millis(run as u64)),
                     move |el, t| {
-                        let local = ((t * run - delay) / 160.).clamp(0., 1.);
-                        let k = ease_out_quint()(local);
-                        el.opacity(k).top(px(-4. * (1. - k)))
+                        let local = ((t * run - delay) / ROW_FADE_MS).clamp(0., 1.);
+                        el.opacity(ease_out_quint()(local))
                     },
                 ),
             );
@@ -1088,8 +1121,25 @@ impl Render for MenuView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Capsule, Item, MenuIcon, capsule_target, level_height};
+    use super::{Capsule, Item, LevelKey, MenuIcon, TRAVEL, capsule_target, enter_from, level_height};
     use crate::liquid::metrics;
+    use gpui_kit::{Bounds, point, px, size};
+
+    fn key(x: f32, y: f32) -> LevelKey {
+        LevelKey { root_gen: 0, path: vec![], bounds: Bounds::new(point(px(x), px(y)), size(px(300.), px(200.))) }
+    }
+
+    #[test]
+    fn a_menu_comes_in_from_the_side_of_what_opened_it() {
+        let anchor = point(px(100.), px(100.));
+        // dropping down under the trigger: it starts a little higher; opened above the pointer: a little lower
+        assert_eq!(enter_from(0, &[key(100., 100.)], anchor), (0., -TRAVEL));
+        assert_eq!(enter_from(0, &[key(100., -100.)], anchor), (0., TRAVEL));
+        // a submenu to the right of its parent slides out rightwards, one flipped to the left slides leftwards
+        assert_eq!(enter_from(1, &[key(100., 100.), key(398., 120.)], anchor), (-TRAVEL, 0.));
+        assert_eq!(enter_from(1, &[key(400., 100.), key(102., 120.)], anchor), (TRAVEL, 0.));
+        assert_eq!(enter_from(3, &[key(0., 0.)], anchor), (0., 0.));
+    }
 
     fn rows(n: usize, seps: usize) -> Vec<Item> {
         let mut v: Vec<Item> = (0..n).map(|i| Item::action(format!("row {i}"), MenuIcon::None, |_, _| {})).collect();

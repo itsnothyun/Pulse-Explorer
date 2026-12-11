@@ -113,6 +113,38 @@ pub fn panel_fill(dark: bool, fallback: bool) -> gpui_kit::Hsla {
     c
 }
 
+/// What a MENU (a context menu level, a drop-down list, a toolbar flyout) paints over its glass, and until the glass runs. Denser than
+/// [`panel_fill`]: a menu is read line by line over a busy file list, and with the island wash (28 % / 45 %) the list's names and sizes
+/// read through it (the owner, 2026-12: the "..." menu "washed out", Undo / Redo hard to tell from the text behind). Over the glass a
+/// tinted veil, dark `0x1C1C1F` at 70 %, light `0xF8F8FA` at 74 %: what is behind is a colour and a shape, not words. Without glass yet,
+/// the plain panel at 94 % / 95 %, opaque where Windows has no materials.
+pub fn menu_fill(dark: bool, fallback: bool) -> gpui_kit::Hsla {
+    let (rgb, a) = match (dark, fallback) {
+        (true, true) => (0x1C1C1F, 0.94),
+        (false, true) => (0xF8F8FA, 0.95),
+        (true, false) => (0x1C1C1F, 0.70),
+        (false, false) => (0xF8F8FA, 0.74),
+    };
+    let mut c: gpui_kit::Hsla = gpui_kit::rgb(rgb).into();
+    c.a = if fallback && !crate::settings::materials_available() { 1.0 } else { a };
+    c
+}
+
+/// The hairline just inside a menu's edge that lifts it off the page: white at 14 % on the dark glass, black at 12 % on the light one.
+pub fn menu_edge(dark: bool) -> gpui_kit::Hsla {
+    if dark { gpui_kit::hsla(0., 0., 1., 0.14) } else { gpui_kit::hsla(0., 0., 0., 0.12) }
+}
+
+/// [`menu_edge`] as an element laid over a menu window (absolute, the window's small rounded corner; it takes no clicks).
+pub fn menu_edge_overlay(dark: bool) -> gpui_kit::Div {
+    use gpui_kit::{Styled as _, div, px};
+    div().absolute().inset_0().rounded(px(4.)).border_1().border_color(menu_edge(dark))
+}
+
+/// How wide the bent band along a menu's edge may be (CSS px). The window's band (up to 44 px) shows the backdrop almost sharp, which
+/// on a 300 px menu put the file list's text, unblurred, under the menu's own edges.
+pub const MENU_RIM_CAP: f32 = 5.0;
+
 /// The glass behind one popup window (menu level, dropdown list, flyout). Lives in the popup's view: dropping it, or [`release`],
 /// takes the glass off the window.
 ///
@@ -125,6 +157,8 @@ pub struct PopupGlass {
     attached: bool,
     /// Failed or never attached: the popup keeps its plain fill and the engine is not asked again.
     gave_up: bool,
+    /// Started by `start_menu`: it asked for a thin rim, which it takes back on release.
+    menu: bool,
 }
 
 impl PopupGlass {
@@ -132,6 +166,16 @@ impl PopupGlass {
     /// the glass. A window that cannot get glass is not an error: [`fallback`](Self::fallback) stays true.
     pub fn start(hwnd: isize, dark: bool) -> PopupGlass {
         Self::start_with(hwnd, dark, false)
+    }
+
+    /// [`start`](Self::start) for a menu: the rim band is at most [`MENU_RIM_CAP`] wide, so the edges are frosted like the rest.
+    pub fn start_menu(hwnd: isize, dark: bool) -> PopupGlass {
+        if hwnd != 0 {
+            rf_win::glass::set_rim_cap(hwnd, Some(MENU_RIM_CAP));
+        }
+        let mut g = Self::start_with(hwnd, dark, false);
+        g.menu = hwnd != 0;
+        g
     }
 
     /// [`start`](Self::start) for a large panel (the dock's Start and control centre): the system's ordinary round corners (8 px at
@@ -161,7 +205,7 @@ impl PopupGlass {
     }
 
     fn start_with_options(hwnd: isize, dark: bool, round: bool, shaped: Option<rf_win::glass::GlassOptions>) -> PopupGlass {
-        let mut g = PopupGlass { hwnd, machine: Machine::default(), started: Instant::now(), attached: false, gave_up: false };
+        let mut g = PopupGlass { hwnd, machine: Machine::default(), started: Instant::now(), attached: false, gave_up: false, menu: false };
         // (no glass at all on a Windows without materials: the popup is its plain fill, see `dock/backdrop.rs`)
         if hwnd == 0 || !crate::settings::materials_available() {
             g.machine.attach_failed(0);
@@ -241,6 +285,10 @@ impl PopupGlass {
         self.release_glass();
         if self.hwnd != 0 {
             crate::glass::set_liquid_popup(self.hwnd, false);
+            // (a menu's thin rim, `start_menu`: a later window with the same handle must not inherit it)
+            if self.menu {
+                rf_win::glass::set_rim_cap(self.hwnd, None);
+            }
         }
     }
 }
@@ -362,6 +410,20 @@ mod tests {
         assert_eq!((d.l, l.l), (0.0, 1.0));
         // the fallback is always the denser one: a popup is never see-through with nothing behind it
         assert!(panel_fill(true, true).a > panel_fill(true, false).a && panel_fill(false, true).a > panel_fill(false, false).a);
+    }
+
+    #[test]
+    fn a_menu_is_denser_than_an_island_so_the_list_behind_does_not_read_through() {
+        for dark in [true, false] {
+            for fallback in [true, false] {
+                assert!(menu_fill(dark, fallback).a > panel_fill(dark, fallback).a, "dark {dark}, fallback {fallback}");
+            }
+            // over glass at least two thirds covered
+            assert!(menu_fill(dark, false).a >= 0.68);
+            assert!(menu_fill(dark, true).a > menu_fill(dark, false).a);
+        }
+        assert!(menu_fill(true, false).l < 0.2 && menu_fill(false, false).l > 0.9);
+        assert!(menu_edge(true).l > 0.9 && menu_edge(false).l < 0.1);
     }
 
     #[test]
