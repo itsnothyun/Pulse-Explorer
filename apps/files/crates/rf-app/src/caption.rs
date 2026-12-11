@@ -363,7 +363,11 @@ impl RenderOnce for CaptionButtons {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // (not `super::*`: the glob of gpui_kit brings GPUI's own `test` attribute, which would replace the standard one)
+    use super::{CLOSE_RED, FADE_IN, FADE_OUT, Fade, Kind, Strip, look};
+    use crate::theme::Palette;
+    use gpui_kit::{Bounds, Hsla, hsla, point, px, rgb, size};
+    use std::time::Instant;
 
     #[test]
     fn the_fade_rises_then_settles_and_turns_round_from_where_it_is() {
@@ -404,10 +408,10 @@ mod tests {
         for i in 0..3 {
             st.bounds[i] = Some(Bounds::new(point(px(100. + 46. * i as f32), px(0.)), size(px(46.), px(40.))));
         }
-        assert!(st.point(Some(point(px(190.), px(10.))), t0, true));
+        assert!(st.point(Some(point(px(210.), px(10.))), t0, true));
         assert_eq!(st.fades.map(|f| f.hovered), [false, false, true]);
         // a move over the same button changes nothing
-        assert!(!st.point(Some(point(px(200.), px(20.))), t0, true));
+        assert!(!st.point(Some(point(px(225.), px(20.))), t0, true));
         // over to minimize: close goes out, minimize lights
         assert!(st.point(Some(point(px(110.), px(10.))), t0, true));
         assert_eq!(st.fades.map(|f| f.hovered), [true, false, false]);
